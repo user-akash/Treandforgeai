@@ -536,8 +536,8 @@ with tab1:
         )
     with d_c2:
         st.download_button(
-            "📥 Download Cleaned Excel (.xlsx)",
-            data=export_cleaned_excel(cleaned_df, profile.sheet_name or "Cleaned_Data"),
+            "📥 Download Cleaned + Audit Excel (.xlsx)",
+            data=export_cleaned_excel(cleaned_df, profile.sheet_name or "Cleaned_Data", raw_df=raw_df, profile=profile),
             file_name=f"cleaned_{Path(profile.source_name).stem}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             use_container_width=True,
@@ -997,7 +997,9 @@ with tab7:
     col_x, col_m, col_h = st.columns(3)
 
     if biz_result is not None:
-        xlsx_bytes = export_business_excel(profile, biz_result, ai_summary_for_export)
+        xlsx_bytes = export_business_excel(
+            profile, biz_result, ai_summary_for_export, raw_df=raw_df, cleaned_df=cleaned_df
+        )
         out_name = f"TrendForge_Business_{Path(profile.source_name).stem}.xlsx"
         html_bytes = export_html_report(
             profile,
@@ -1008,7 +1010,9 @@ with tab7:
         )
     else:
         assert mkt_result is not None
-        xlsx_bytes = export_market_excel(profile, mkt_result, ai_summary_for_export)
+        xlsx_bytes = export_market_excel(
+            profile, mkt_result, ai_summary_for_export, raw_df=raw_df, cleaned_df=cleaned_df
+        )
         out_name = f"TrendForge_Market_{Path(profile.source_name).stem}.xlsx"
         html_bytes = export_html_report(
             profile,
@@ -1026,7 +1030,7 @@ with tab7:
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             use_container_width=True,
         )
-        st.caption("Multi-sheet formatted workbook (Summary, Backtest, Forecast/Indicators, Anomalies/Signals, Profile).")
+        st.caption("Multi-sheet formatted workbook (Summary, Backtest, Forecast/Indicators, Anomalies/Signals, Profile, Cleaned_Data, Raw_Data, Cleaning_Log).")
 
     with col_m:
         md_text = export_markdown_report(profile, agent_context, ai_summary_for_export)

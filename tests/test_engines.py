@@ -25,6 +25,9 @@ SAMPLES_DIR = ROOT_DIR / "data" / "samples"
 
 
 def test_business_router_and_forecasting():
+    from io import BytesIO
+    import openpyxl
+
     raw_df, name, sheet = load_tabular(SAMPLES_DIR / "business_sales.xlsx")
     cleaned, profile = profile_and_clean(raw_df, source_name=name, sheet_name=sheet)
 
@@ -40,8 +43,12 @@ def test_business_router_and_forecasting():
     assert result.best_metrics.mape >= 0
     assert len(result.anomalies) >= 2
 
-    xlsx = export_business_excel(profile, result, ai_summary="Test summary")
+    xlsx = export_business_excel(profile, result, ai_summary="Test summary", raw_df=raw_df, cleaned_df=cleaned)
     assert len(xlsx) > 4000
+    wb = openpyxl.load_workbook(BytesIO(xlsx))
+    for expected in ("Executive_Summary", "Cleaned_Data", "Raw_Data", "Cleaning_Log"):
+        assert expected in wb.sheetnames
+        assert wb[expected].auto_filter.ref is not None
 
 
 def test_market_router_and_technicals():
