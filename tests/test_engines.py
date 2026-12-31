@@ -97,6 +97,31 @@ def test_currency_string_coercion():
     assert cleaned["Sales_Amount"].iloc[0] == 1000.0
 
 
+def test_pro_cleaner_casing_pk_conflicts_and_suspicious_tokens():
+    df = pd.DataFrame(
+        {
+            "order_id": ["ORD-1", "ORD-2", "ORD-3", "ORD-4", "ORD-5", "ORD-6", "ORD-7", "ORD-8", "ORD-9", "ORD-10", "ORD-10"],
+            "order_date": pd.date_range("2026-01-01", periods=11, freq="D"),
+            "city": ["Bengaluru", "BENGALURU", "Bengaluru ", "Delhi", "DELHI", "Mumbai", "Mumbai ", "Pune", "Jaipur", "Indore", "Indore"],
+            "promo_code": ["VIP20", None, "DIWALI15", "INVALID50", None, "VIP20", "WELCOME10", "VIP20", "INVALID50", "VIP20", "VIP20"],
+            "order_status": ["Completed", "Completed", "Completed", "Completed", "Completed", "Completed", "Completed", "Completed", "Completed", "Cancelled", "Completed"],
+            "net_sales": [1000, 1200, 1300, 1100, 1500, 1600, 1400, 1250, 1350, 2000, 2000],
+        }
+    )
+    cleaned, profile = profile_and_clean(df, source_name="pro_clean_test.csv")
+    # 1. Whitespace & mixed casing collapsed (Bengaluru, Delhi, Mumbai = 1 unique each!)
+    assert cleaned["city"].nunique() == 6
+    assert "BENGALURU" not in cleaned["city"].values
+    assert "Bengaluru " not in cleaned["city"].values
+    # 2. Categorical missing promo_code filled with 'NONE'
+    assert cleaned["promo_code"].isna().sum() == 0
+    assert (cleaned["promo_code"] == "NONE").sum() == 2
+    # 3. Primary-key conflict & INVALID50 flagged in quality_warnings
+    assert any("order_id" in w for w in profile.quality_warnings)
+    assert any("order_status" in w for w in profile.quality_warnings)
+    assert any("INVALID50" in w for w in profile.quality_warnings)
+
+
 def test_sql_studio_readonly_and_window_functions():
     raw_df, name, sheet = load_tabular(SAMPLES_DIR / "business_sales.xlsx")
     cleaned, _ = profile_and_clean(raw_df, source_name=name, sheet_name=sheet)

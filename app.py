@@ -506,6 +506,10 @@ with tab1:
         st.markdown("##### CLEANING PIPELINE LOG")
         for step in profile.cleaning_log:
             st.markdown(f"- `{step}`")
+        if profile.quality_warnings:
+            st.markdown("##### DATA QUALITY WARNINGS (MANUAL REVIEW)")
+            for warn in profile.quality_warnings:
+                st.warning(warn, icon=":material/warning:")
 
     with right:
         if len(profile.numeric_cols) >= 2:

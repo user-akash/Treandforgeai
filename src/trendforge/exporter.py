@@ -13,6 +13,7 @@ from trendforge.market_engine import MarketAnalysisResult
 from trendforge.profiler import DataProfile
 
 _MAX_EXCEL_ROWS = 100_000
+_MAX_STYLED_CELL_ROWS = 2_500
 
 
 def _style_workbook(writer: pd.ExcelWriter) -> None:
@@ -33,27 +34,28 @@ def _style_workbook(writer: pd.ExcelWriter) -> None:
             cell.font = header_font
             cell.alignment = Alignment(horizontal="center", vertical="center")
 
-        for row_idx in range(2, sheet.max_row + 1):
-            use_zebra = row_idx % 2 == 1
-            for cell in sheet[row_idx]:
-                cell.font = body_font
-                if use_zebra:
-                    cell.fill = zebra_fill
-                val = cell.value
-                if isinstance(val, (datetime, date)):
-                    cell.number_format = "yyyy-mm-dd"
-                elif isinstance(val, bool):
-                    pass
-                elif isinstance(val, int):
-                    cell.number_format = "#,##0"
-                elif isinstance(val, float):
-                    cell.number_format = "#,##0.00"
+        # Keep large 25k-100k row exports fast on Streamlit Cloud
+        if sheet.max_row <= _MAX_STYLED_CELL_ROWS:
+            for row_idx in range(2, sheet.max_row + 1):
+                use_zebra = row_idx % 2 == 1
+                for cell in sheet[row_idx]:
+                    cell.font = body_font
+                    if use_zebra:
+                        cell.fill = zebra_fill
+                    val = cell.value
+                    if isinstance(val, (datetime, date)):
+                        cell.number_format = "yyyy-mm-dd"
+                    elif isinstance(val, bool):
+                        pass
+                    elif isinstance(val, int):
+                        cell.number_format = "#,##0"
+                    elif isinstance(val, float):
+                        cell.number_format = "#,##0.00"
 
-        for col in sheet.columns:
+        for col_cells in sheet.iter_cols(min_row=1, max_row=min(sheet.max_row, 200)):
             max_len = 0
-            col_letter = col[0].column_letter
-            # Sample first 200 rows for fast width sizing on large sheets
-            for cell in col[:200]:
+            col_letter = col_cells[0].column_letter
+            for cell in col_cells:
                 val_len = len(str(cell.value)) if cell.value is not None else 0
                 if val_len > max_len:
                     max_len = val_len
@@ -97,6 +99,8 @@ def _build_cleaning_audit_df(
         )
     for idx, step in enumerate(profile.cleaning_log, start=1):
         rows.append({"Section": "CLEANING STEP", "Step / Metric": f"Step {idx}", "Details": step})
+    for idx, warn in enumerate(getattr(profile, "quality_warnings", []), start=1):
+        rows.append({"Section": "QUALITY WARNING", "Step / Metric": f"Alert {idx}", "Details": warn})
     return pd.DataFrame(rows)
 
 

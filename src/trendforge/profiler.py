@@ -67,6 +67,7 @@ class DataProfile:
     default_target_col: str | None = None
     column_stats: pd.DataFrame = field(default_factory=pd.DataFrame)
     cleaning_log: list[str] = field(default_factory=list)
+    quality_warnings: list[str] = field(default_factory=list)
 
 
 def list_excel_sheets(source: str | Path | bytes | BinaryIO, filename: str = "") -> list[str]:
@@ -264,6 +265,101 @@ def _route_domain(
     return "business", max(0.55, conf), reasons
 
 
+def _clean_text_columns(
+    df: pd.DataFrame,
+    categorical_cols: list[str],
+    fill_missing: str,
+) -> tuple[pd.DataFrame, list[str], list[str]]:
+    """Trim whitespace, fix case collisions, fill categorical NaNs & audit IDs/suspicious tokens."""
+    import re
+
+    out = df.copy()
+    log: list[str] = []
+    warnings: list[str] = []
+
+    _id_code_hints = ("_id", "sku", "promo", "coupon", "code", "email", "url", "phone", "zip", "pin")
+    _suspicious_re = re.compile(r"^(invalid|test|dummy|fake|error|err|corrupt|bad)", re.IGNORECASE)
+
+    # 1. Trim whitespace & collapse multiple internal spaces on all text columns
+    for col in categorical_cols:
+        mask = out[col].notna()
+        if not mask.any():
+            continue
+        raw_vals = out.loc[mask, col].astype(str)
+        trimmed = raw_vals.str.strip().str.replace(r"\s+", " ", regex=True)
+        changed = int((raw_vals != trimmed).sum())
+        if changed > 0:
+            out.loc[mask, col] = trimmed
+            log.append(f"Trimmed/normalized whitespace in {changed} cells of '{col}'.")
+
+        # 2. Smart case standardization ONLY when case-collisions exist (skip IDs/codes!)
+        norm_col = _normalize_col(col)
+        is_code_like = any(norm_col.endswith(h) or h in norm_col for h in _id_code_hints)
+        if not is_code_like:
+            non_null = out.loc[mask, col].astype(str)
+            lower_uniq = int(non_null.str.lower().nunique())
+            exact_uniq = int(non_null.nunique())
+            if lower_uniq < exact_uniq:
+                # Pick the most frequent observed casing for each lowercase key (fallback: Title Case)
+                vc = non_null.value_counts()
+                canonical_map: dict[str, str] = {}
+                for val in vc.index:
+                    k = val.lower()
+                    if k not in canonical_map:
+                        canonical_map[k] = val if not val.isupper() else val.title()
+                mapped = non_null.str.lower().map(canonical_map)
+                case_fixed = int((non_null != mapped).sum())
+                if case_fixed > 0:
+                    out.loc[mask, col] = mapped
+                    log.append(
+                        f"Standardized mixed casing in {case_fixed} cells of '{col}' ({exact_uniq} → {lower_uniq} unique values)."
+                    )
+
+        # 3. Categorical missing-value imputation (skip ID columns to avoid fake IDs)
+        if fill_missing != "keep" and not norm_col.endswith("_id") and norm_col != "id":
+            na_count = int(out[col].isna().sum())
+            if na_count > 0:
+                fill_val = "NONE" if any(k in norm_col for k in ("promo", "coupon", "voucher", "code")) else "Unknown"
+                out[col] = out[col].fillna(fill_val)
+                log.append(f"Filled {na_count} missing categorical values in '{col}' with '{fill_val}'.")
+
+        # 4. Flag suspicious placeholder / invalid tokens (e.g. INVALID50, TEST, DUMMY)
+        non_null_after = out[col].dropna().astype(str)
+        suspicious_vals = non_null_after[non_null_after.str.match(_suspicious_re)]
+        if not suspicious_vals.empty:
+            top_bad = suspicious_vals.value_counts().head(3)
+            desc = ", ".join(f"'{k}' ({v} rows)" for k, v in top_bad.items())
+            warnings.append(f"Suspicious token(s) in '{col}': {desc} — verify business rule validity.")
+
+    # 5. Primary-key / *_id conflicting duplicate detection (never auto-drop conflicting orders!)
+    n_rows = len(out)
+    if n_rows >= 5:
+        for col in categorical_cols:
+            norm_col = _normalize_col(col)
+            if not (norm_col == "id" or norm_col.endswith("_id")):
+                continue
+            non_null = out[col].dropna()
+            if non_null.empty:
+                continue
+            uniq_ratio = float(non_null.nunique() / max(1, len(non_null)))
+            # Treat high-uniqueness IDs (>=90%) as candidate primary keys
+            if 0.90 <= uniq_ratio < 1.0:
+                dup_ids = non_null[non_null.duplicated(keep=False)].unique()
+                diff_cols: set[str] = set()
+                for did in dup_ids[:20]:
+                    sub = out[out[col] == did]
+                    for oc in out.columns:
+                        if oc != col and sub[oc].nunique(dropna=False) > 1:
+                            diff_cols.add(oc)
+                sample_ids = ", ".join(str(x) for x in dup_ids[:5])
+                diff_txt = f" differing on: {', '.join(sorted(diff_cols))}" if diff_cols else ""
+                warnings.append(
+                    f"Primary-key conflict in '{col}': {len(dup_ids)} duplicate ID(s) ({int(non_null.duplicated(keep=False).sum())} rows){diff_txt} — e.g. {sample_ids}. Kept for manual review."
+                )
+
+    return out, log, warnings
+
+
 def profile_and_clean(
     raw_df: pd.DataFrame,
     source_name: str = "dataset",
@@ -273,6 +369,7 @@ def profile_and_clean(
 ) -> tuple[pd.DataFrame, DataProfile]:
     """Clean a raw DataFrame and return the cleaned DataFrame plus a rich DataProfile."""
     cleaning_log: list[str] = []
+    quality_warnings: list[str] = []
     df = raw_df.copy()
     df.columns = [str(c).strip() for c in df.columns]
 
@@ -293,18 +390,27 @@ def profile_and_clean(
     df, coerce_log = _coerce_numeric_strings(df)
     cleaning_log.extend(coerce_log)
 
-    # Deduplicate
-    if drop_duplicates and raw_dupes > 0:
-        df = df.drop_duplicates().reset_index(drop=True)
-        cleaning_log.append(f"Removed {raw_dupes} duplicate rows.")
-
-    # Detect and sort date column
+    # Trim whitespace & standardize categoricals BEFORE dedupe so hidden dupe rows are caught
     date_col, parsed_dates = _detect_date_column(df)
+    numeric_cols = [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])]
+    categorical_cols = [c for c in df.columns if c not in numeric_cols and c != date_col]
+    df, text_log, quality_warnings = _clean_text_columns(df, categorical_cols, fill_missing=fill_missing)
+    cleaning_log.extend(text_log)
+
+    # Deduplicate (after text trimming/case normalization!)
+    if drop_duplicates:
+        after_text_dupes = int(df.duplicated().sum())
+        if after_text_dupes > 0:
+            df = df.drop_duplicates().reset_index(drop=True)
+            cleaning_log.append(f"Removed {after_text_dupes} exact duplicate rows.")
+            raw_dupes = max(raw_dupes, after_text_dupes)
+
+    # Re-parse & sort date column after dedupe
     inferred_freq: str | None = None
     date_min: str | None = None
     date_max: str | None = None
     if date_col is not None and parsed_dates is not None:
-        df[date_col] = parsed_dates
+        df[date_col] = pd.to_datetime(df[date_col], errors="coerce", format="mixed")
         invalid_dates = int(df[date_col].isna().sum())
         if invalid_dates > 0:
             df = df.dropna(subset=[date_col])
@@ -315,11 +421,6 @@ def profile_and_clean(
             date_min = str(df[date_col].min().date())
             date_max = str(df[date_col].max().date())
         cleaning_log.append(f"Parsed & sorted datetime column '{date_col}' ({inferred_freq}).")
-
-    numeric_cols = [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])]
-    categorical_cols = [
-        c for c in df.columns if c not in numeric_cols and c != date_col
-    ]
 
     # Handle missing numeric values
     if fill_missing != "keep" and numeric_cols:
@@ -363,8 +464,9 @@ def profile_and_clean(
     # Data quality score (0 - 100)
     dupe_penalty = min(20.0, 100.0 * raw_dupes / max(1, len(raw_df)))
     missing_penalty = min(45.0, raw_missing_pct * 1.8)
+    warn_penalty = min(15.0, 4.0 * len(quality_warnings))
     date_bonus = 5.0 if date_col is not None else -10.0
-    quality_score = float(np.clip(100.0 - missing_penalty - dupe_penalty + date_bonus, 0.0, 100.0))
+    quality_score = float(np.clip(100.0 - missing_penalty - dupe_penalty - warn_penalty + date_bonus, 0.0, 100.0))
 
     # Auto Domain Router
     ohlcv_map = _detect_ohlcv_map(list(df.columns))
@@ -404,5 +506,6 @@ def profile_and_clean(
         default_target_col=default_target,
         column_stats=col_stats_df,
         cleaning_log=cleaning_log or ["Dataset was already clean — no transformations needed."],
+        quality_warnings=quality_warnings,
     )
     return df, profile
