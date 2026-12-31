@@ -11,7 +11,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from trendforge.llm_agent import _call_gemini, _call_ollama, ProviderType
+from trendforge.llm_agent import _call_gemini, _call_ollama, get_secret, ProviderType
 
 _FORBIDDEN_SQL_PATTERN = re.compile(
     r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|ATTACH|DETACH|PRAGMA|VACUUM|TRUNCATE)\b",
@@ -192,9 +192,10 @@ def generate_sql_with_llm(
     )
     try:
         if provider == "gemini":
-            if not gemini_api_key.strip():
-                return None, "Gemini API key not configured. Enter key in sidebar or switch to Local Ollama."
-            raw = _call_gemini(prompt=prompt, api_key=gemini_api_key.strip(), model=gemini_model)
+            key = (gemini_api_key or get_secret("GEMINI_API_KEY") or "").strip()
+            if not key:
+                return None, "GEMINI_API_KEY not found in st.secrets. Add it in Streamlit Cloud Settings → Secrets or switch to Local Ollama."
+            raw = _call_gemini(prompt=prompt, api_key=key, model=gemini_model)
         else:
             raw = _call_ollama(prompt=prompt, base_url=ollama_base_url, model=ollama_model)
         return _extract_code_block(raw, "sql"), None
@@ -224,9 +225,10 @@ def generate_pandas_with_llm(
     )
     try:
         if provider == "gemini":
-            if not gemini_api_key.strip():
-                return None, "Gemini API key not configured. Enter key in sidebar or switch to Local Ollama."
-            raw = _call_gemini(prompt=prompt, api_key=gemini_api_key.strip(), model=gemini_model)
+            key = (gemini_api_key or get_secret("GEMINI_API_KEY") or "").strip()
+            if not key:
+                return None, "GEMINI_API_KEY not found in st.secrets. Add it in Streamlit Cloud Settings → Secrets or switch to Local Ollama."
+            raw = _call_gemini(prompt=prompt, api_key=key, model=gemini_model)
         else:
             raw = _call_ollama(prompt=prompt, base_url=ollama_base_url, model=ollama_model)
         return _extract_code_block(raw, "python"), None

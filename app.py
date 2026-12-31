@@ -55,6 +55,7 @@ from trendforge.llm_agent import (
     DEFAULT_GEMINI_MODELS,
     check_ollama_online,
     generate_analyst_response,
+    get_secret,
     list_ollama_models,
 )
 from trendforge.market_engine import run_market_analysis
@@ -243,18 +244,27 @@ with st.sidebar:
     )
     provider = "gemini" if "Gemini" in provider_label else "ollama"
 
-    gemini_api_key = os.environ.get("GEMINI_API_KEY", "")
-    gemini_model = os.environ.get("GEMINI_MODEL", DEFAULT_GEMINI_MODELS[0])
-    ollama_base_url = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434")
-    ollama_model = os.environ.get("OLLAMA_MODEL", "qwen3.5:2b")
+    server_gemini_key = get_secret("GEMINI_API_KEY", "")
+    gemini_model = get_secret("GEMINI_MODEL", DEFAULT_GEMINI_MODELS[0]) or DEFAULT_GEMINI_MODELS[0]
+    ollama_base_url = get_secret("OLLAMA_BASE_URL", "http://localhost:11434") or "http://localhost:11434"
+    ollama_model = get_secret("OLLAMA_MODEL", "qwen3.5:2b") or "qwen3.5:2b"
 
+    gemini_api_key = server_gemini_key
     if provider == "gemini":
-        gemini_api_key = st.text_input("Gemini API Key", value=gemini_api_key, type="password", placeholder="AIza...")
+        user_key = st.text_input(
+            "Gemini API Key (Optional Override)" if server_gemini_key else "Gemini API Key",
+            value="",
+            type="password",
+            placeholder="Using st.secrets['GEMINI_API_KEY']..." if server_gemini_key else "AIza...",
+        ).strip()
+        if user_key:
+            gemini_api_key = user_key
         gemini_model = st.selectbox("Gemini Model", DEFAULT_GEMINI_MODELS, index=0)
-        if gemini_api_key.strip():
-            st.success("● Gemini Key Ready", icon=":material/cloud_done:")
+        if gemini_api_key:
+            label = "● Gemini Key Ready (st.secrets)" if (server_gemini_key and not user_key) else "● Gemini Key Ready"
+            st.success(label, icon=":material/cloud_done:")
         else:
-            st.warning("● No Key — Offline Fallback Active", icon=":material/warning:")
+            st.warning("● No Key in st.secrets — Offline Fallback Active", icon=":material/warning:")
     else:
         ollama_base_url = st.text_input("Ollama Server URL", value=ollama_base_url)
         online = check_ollama_online(ollama_base_url)

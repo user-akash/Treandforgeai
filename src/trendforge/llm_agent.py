@@ -3,13 +3,23 @@
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import dataclass
 from typing import Any, Literal
 
 import httpx
 
 ProviderType = Literal["gemini", "ollama"]
+
+
+def get_secret(key: str, default: str = "") -> str:
+    """Read configuration strictly from Streamlit `st.secrets` (safe when run outside Streamlit)."""
+    try:
+        import streamlit as st
+
+        val = st.secrets.get(key, default)
+        return str(val).strip() if val is not None else default
+    except Exception:
+        return default
 
 SYSTEM_INSTRUCTION = """You are TrendForge AI, a senior quantitative & business data analyst.
 Rules (strict):
@@ -178,7 +188,7 @@ def generate_analyst_response(
     )
 
     if provider == "gemini":
-        key = (gemini_api_key or os.environ.get("GEMINI_API_KEY") or "").strip()
+        key = (gemini_api_key or get_secret("GEMINI_API_KEY") or "").strip()
         if not key:
             return AgentResponse(
                 text=_format_grounded_fallback(context, question),
